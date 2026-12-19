@@ -1,11 +1,13 @@
 #!/bin/sh
 # Builds the browser version (docs/web.md) into web/: the page, the
 # wasm-bindgen glue and the module. Needs the wasm32-unknown-unknown
-# target and the wasm-bindgen CLI of the version the crates pin
-# (crates/gadget-generator/Cargo.toml):
+# target, the wasm-bindgen CLI of the version the crates pin
+# (crates/gadget-generator/Cargo.toml) and the TypeScript compiler of
+# package.json (the page's glue is TypeScript; node and npm):
 #
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version 0.2.130
+#   npm ci
 #
 #   tools/build-web.sh            # release build into web/
 #   tools/build-web.sh --debug    # debug build (slow editor, quick build)
@@ -39,6 +41,15 @@ if [ "$want" != "$have" ]; then
     exit 1
 fi
 
+# The TypeScript compiler: the crates' build.rs run it too (src/web.ts,
+# src/web_text.ts), finding it in the same place.
+tsc=${TSC:-$root/node_modules/.bin/tsc}
+if ! [ -x "$tsc" ] && ! command -v "$tsc" >/dev/null 2>&1; then
+    echo "no TypeScript compiler ($tsc): run npm ci in $root" >&2
+    exit 1
+fi
+export TSC="$tsc"
+
 flag=
 [ "$profile" = release ] && flag=--release
 cargo build --manifest-path "$root/Cargo.toml" -p gadget-generator --target wasm32-unknown-unknown $flag
@@ -48,6 +59,7 @@ rm -rf "$out/snippets"
 "$bindgen" --target web --no-typescript --out-dir "$out" --out-name widget \
     "$root/target/wasm32-unknown-unknown/$profile/gadget-generator.wasm"
 cp "$root/crates/gadget-generator/web/index.html" "$out/index.html"
+"$tsc" -p "$root/crates/gadget-generator/web" --outDir "$out"
 cp "$root/crates/gadget-generator/web/manifest.webmanifest" "$out/manifest.webmanifest"
 cp "$root/crates/gadget-generator/res/icon.png" "$out/icon.png"
 echo "built $out: serve it over HTTP (python3 -m http.server -d $out 8000)"

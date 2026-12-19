@@ -1,0 +1,11 @@
+{
+  "name": "gadget-generator-web",
+  "private": true,
+  "description": "Build tools for the TypeScript glue of the browser build (docs/web.md)",
+  "scripts": {
+    "check": "tsc -p crates/gadget-generator --noEmit && tsc -p crates/platform --noEmit && tsc -p crates/gadget-generator/web --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

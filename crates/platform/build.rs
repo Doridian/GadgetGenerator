@@ -8,6 +8,10 @@ fn main() {
     println!("cargo:rerun-if-changed=../../tsconfig.base.json");
     println!("cargo:rerun-if-env-changed=TSC");
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        // Cargo reruns this when a listed file is missing, so a deleted .js
+        // is written again (`backdate` keeps tsc's writing it from
+        // counting). Only here: native builds have no .js.
+        println!("cargo:rerun-if-changed=src/web_text.js");
         tsc();
     }
 }
@@ -24,11 +28,38 @@ fn tsc() {
         std::path::PathBuf::from,
     );
     match std::process::Command::new(&tsc).arg("-p").arg(&dir).status() {
-        Ok(s) if s.success() => {}
+        Ok(s) if s.success() => {
+            backdate(
+                &dir,
+                "src/web_text.js",
+                &["src/web_text.ts", "tsconfig.json", "../../tsconfig.base.json"],
+            );
+        }
         Ok(s) => panic!("{} -p {} failed ({s})", tsc.display(), dir.display()),
         Err(e) => panic!(
             "the browser build needs the TypeScript compiler: run `npm ci` in the repository's root ({}: {e})",
             tsc.display()
         ),
     }
+}
+
+/// Sets `js`'s modification time to its newest input's. Cargo takes a
+/// listed file newer than the time it started this script for a change, and
+/// tsc has just written `js`: left as it is, every build would run this
+/// again. Its inputs are older than that (else Cargo reruns this anyway).
+fn backdate(dir: &std::path::Path, js: &str, inputs: &[&str]) {
+    let newest = inputs
+        .iter()
+        .map(|p| {
+            std::fs::metadata(dir.join(p))
+                .and_then(|m| m.modified())
+                .unwrap_or_else(|e| panic!("{p}: {e}"))
+        })
+        .max()
+        .expect("an input");
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(js))
+        .and_then(|f| f.set_modified(newest))
+        .unwrap_or_else(|e| panic!("setting the time of {js}: {e}"));
 }

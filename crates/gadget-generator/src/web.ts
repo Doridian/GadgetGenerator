@@ -1,5 +1,6 @@
 // The browser build's storage and start form (docs/web.md), for
-// src/web.rs. The files are kept in one IndexedDB database:
+// src/web.rs (build.rs compiles it to web.js beside it). The files are
+// kept in one IndexedDB database:
 //
 // - "cd": the game's CD image the player picked, as the Blob the file
 //   input gave (key "image": { blob, name, size }). IndexedDB keeps
@@ -19,9 +20,19 @@
 
 // (Named before the port was renamed; kept so stored CD images survive.)
 const DB = "widget-workshop";
-let opened = null;
+let opened: Promise<IDBDatabase> | null = null;
 
-function db() {
+// The database's two object stores.
+type StoreName = "cd" | "files";
+
+// The stored CD image ("cd", key "image").
+interface StoredCd {
+  blob: Blob;
+  name: string;
+  size: number;
+}
+
+function db(): Promise<IDBDatabase> {
   if (!opened) {
     opened = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB, 1);
@@ -36,19 +47,19 @@ function db() {
   return opened;
 }
 
-function request(req) {
+function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function store(name, mode) {
+async function store(name: StoreName, mode: IDBTransactionMode): Promise<IDBObjectStore> {
   return (await db()).transaction(name, mode).objectStore(name);
 }
 
-function done(tx) {
-  return new Promise((resolve, reject) => {
+function done(tx: IDBTransaction): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
@@ -57,9 +68,9 @@ function done(tx) {
 
 // The changes to "files", one after the other in the order the game
 // made them.
-let queue = Promise.resolve();
+let queue: Promise<void> = Promise.resolve();
 
-function change(f) {
+function change(f: (s: IDBObjectStore) => void): void {
   queue = queue
     .then(async () => {
       const s = await store("files", "readwrite");
@@ -69,34 +80,35 @@ function change(f) {
     .catch((e) => console.error("storage:", e));
 }
 
-export function putFile(path, data) {
+export function putFile(path: string, data: Uint8Array): void {
   // `data` is a view of the module's memory: copy it now.
   const copy = new Uint8Array(data);
   change((s) => s.put(copy, path));
 }
 
-export function deleteFile(path) {
+export function deleteFile(path: string): void {
   change((s) => s.delete(path));
 }
 
-export async function storedFiles() {
+export async function storedFiles(): Promise<[string, Uint8Array][]> {
   await queue;
   const s = await store("files", "readonly");
-  const [keys, values] = await Promise.all([request(s.getAllKeys()), request(s.getAll())]);
-  return keys.map((k, i) => [String(k), new Uint8Array(values[i])]);
+  // (putFile stores Uint8Arrays only)
+  const [keys, values] = await Promise.all([request(s.getAllKeys()), request(s.getAll() as IDBRequest<Uint8Array[]>)]);
+  return keys.map((k, i): [string, Uint8Array] => [String(k), new Uint8Array(values[i])]);
 }
 
-export async function readBlob(blob, start, end) {
+export async function readBlob(blob: Blob, start: number, end: number): Promise<Uint8Array> {
   return new Uint8Array(await blob.slice(start, end).arrayBuffer());
 }
 
-export async function forgetCd() {
+export async function forgetCd(): Promise<void> {
   const s = await store("cd", "readwrite");
   s.delete("image");
   await done(s.transaction);
 }
 
-function size(n) {
+function size(n: number): string {
   return (n / (1024 * 1024)).toFixed(0) + " MB";
 }
 
@@ -111,7 +123,7 @@ const NO_CD = "widget-workshop-no-cd";
 // The language picked last: the start form's list or Settings ▸ Language.
 const LANG = "widget-workshop-lang";
 
-function storage(f) {
+function storage<T>(f: () => T): T | null {
   try {
     return f();
   } catch (e) {
@@ -122,13 +134,13 @@ function storage(f) {
 
 // The page's query without `open` and `lang=`: the player's other
 // options, which the reloads here keep, as they keep the widget link.
-function options() {
+function options(): string {
   return location.search.replace(/[?&](open|lang=[^&]*)(?=&|$)/g, "").replace(/^&/, "?");
 }
 
 // The page's query to play without the CD, in `lang` if given, the
 // player's other options kept.
-function withoutCd(lang) {
+function withoutCd(lang: string | null): string {
   const q = options();
   return `${q && q !== "?" ? q + "&open" : "?open"}${lang ? `&lang=${lang}` : ""}`;
 }
@@ -144,7 +156,9 @@ if (storage(() => localStorage.getItem(NO_CD)) !== null && !/[?&]open(&|$)/.test
 
 // The start form's words in Swedish and French, for a browser in either.
 // French puts a no-break space ( ) before ":".
-const SV = {
+// A form's words by the id of the element that shows each.
+type Words = Record<string, string>;
+const SV: Words = {
   "t-cd": "Spelets skivavbildning (.iso)",
   "t-kept": "Sparad sedan förra gången:",
   "t-kept2": ". Välj en annan för att byta.",
@@ -165,7 +179,7 @@ const SV = {
     "gång, och fönstren flyttas hela när de dras. Kryssa ur rutan för att få allt precis som i " +
     "originalet; Alternativ ▸ Inställningar slår också på och av det senare.",
 };
-const FR = {
+const FR: Words = {
   "t-cd": "L'image du CD du jeu (.iso)",
   "t-kept": "Gardée depuis la dernière fois :",
   "t-kept2": ". Choisis-en une autre pour la remplacer.",
@@ -187,21 +201,41 @@ const FR = {
     "fais glisser. Décoche la case pour que tout soit exactement comme dans l'original ; " +
     "Options ▸ Paramètres le change aussi plus tard.",
 };
-const WORDS = { sv: SV, fr: FR };
+const WORDS: Partial<Record<string, Words>> = { sv: SV, fr: FR };
 
 // The page's own words outside the form, in every language.
-const TURN = {
+// The languages the page has its own words in.
+type Lang = "en" | "sv" | "fr";
+const TURN: Record<Lang, string> = {
   en: "Turn the phone sideways for a bigger workshop.",
   sv: "Vänd telefonen på sidan för en större verkstad.",
   fr: "Tourne le téléphone sur le côté pour un atelier plus grand.",
 };
-const LANGUAGE = { en: "Language", sv: "Språk", fr: "Langue" };
+const LANGUAGE: Record<Lang, string> = { en: "Language", sv: "Språk", fr: "Langue" };
+
+function isLang(code: string): code is Lang {
+  return Object.hasOwn(TURN, code);
+}
+
+// The page's element `id` if it's a `type` (an <input>, a <select>...),
+// else null.
+function element<T extends HTMLElement>(id: string, type: { new (): T; prototype: T }): T | null {
+  const el = document.getElementById(id);
+  return el instanceof type ? el : null;
+}
+
+// The page's element `id`, which the start form has: a `type`.
+function need<T extends HTMLElement>(id: string, type: { new (): T; prototype: T }): T {
+  const el = element(id, type);
+  if (!el) throw new Error(`the page has no #${id}`);
+  return el;
+}
 
 // Puts the page in the language `code`: its `lang` (which the touch
 // screen's text box follows, platform::web) and the words outside the
 // form. The form's language first, the game's once it starts.
-export function pageLanguage(code) {
-  if (!TURN[code]) return;
+export function pageLanguage(code: string): void {
+  if (!isLang(code)) return;
   document.documentElement.lang = code;
   const turn = document.getElementById("turn");
   if (turn) turn.textContent = TURN[code];
@@ -212,18 +246,18 @@ export function pageLanguage(code) {
 // The form in the browser's language, and its language list, which
 // "Play without the CD" follows (`?open&lang=`): the one picked last
 // time, else the browser's.
-function formLanguage($) {
+function formLanguage(): void {
   const browser = (navigator.language || "").toLowerCase().slice(0, 2);
   const words = WORDS[browser];
   if (words) {
     for (const [id, text] of Object.entries(words)) {
-      const el = $(id);
+      const el = document.getElementById(id);
       if (el) el.textContent = text;
     }
   }
   pageLanguage(words ? browser : "en");
-  const lang = $("lang");
-  const open = $("play-open");
+  const lang = element("lang", HTMLSelectElement);
+  const open = element("play-open", HTMLAnchorElement);
   if (!lang || !open) return;
   const picked = storage(() => localStorage.getItem(LANG));
   lang.value = picked || (words ? browser : "en");
@@ -242,7 +276,7 @@ function formLanguage($) {
 // later visits, the address becomes `?open&lang=code` (the query's other
 // options and the hash, a widget link, kept) so that a reload or a
 // bookmark plays in it, and the page's own words follow.
-export function changeLang(code) {
+export function changeLang(code: string): void {
   storage(() => localStorage.setItem(LANG, code));
   history.replaceState(history.state, "", `${withoutCd(code)}${location.hash}`);
   pageLanguage(code);
@@ -250,7 +284,7 @@ export function changeLang(code) {
 
 // Settings ▸ Play without the CD: the page again without it, and so on
 // later visits until a CD is started; the stored image is kept.
-export function playWithoutCd() {
+export function playWithoutCd(): void {
   storage(() => localStorage.setItem(NO_CD, "1"));
   location.search = withoutCd(storage(() => localStorage.getItem(LANG)));
 }
@@ -258,7 +292,7 @@ export function playWithoutCd() {
 // Reloads the page into the start form, the stored image kept: Start
 // without picking another goes on with it. The player's options and the
 // widget link stay; playing without the CD doesn't.
-export function changeCd() {
+export function changeCd(): void {
   storage(() => sessionStorage.setItem(CHANGE, "1"));
   storage(() => localStorage.removeItem(NO_CD));
   location.search = options();
@@ -271,12 +305,15 @@ export function changeCd() {
 // and calls `onEnhanced` with each change, at once: Play without the CD
 // leaves the page. The game's sound starts with the first click or
 // key either way (platform::audio::resume).
-export async function chooseCd(error, enhanced, onEnhanced) {
-  const $ = (id) => document.getElementById(id);
-  formLanguage($);
-  let stored = null;
+export async function chooseCd(
+  error: string,
+  enhanced: boolean,
+  onEnhanced: (enhanced: boolean) => void,
+): Promise<Blob> {
+  formLanguage();
+  let stored: StoredCd | undefined;
   try {
-    stored = await request((await store("cd", "readonly")).get("image"));
+    stored = await request((await store("cd", "readonly")).get("image") as IDBRequest<StoredCd | undefined>);
   } catch (e) {
     console.error("storage:", e);
   }
@@ -288,31 +325,37 @@ export async function chooseCd(error, enhanced, onEnhanced) {
     console.error("storage:", e);
   }
   if (stored && !change && !error) return stored.blob;
-  $("setup").hidden = false;
-  $("enhanced").checked = enhanced;
-  $("enhanced").onchange = () => onEnhanced($("enhanced").checked);
-  $("setup-error").textContent = error || "";
-  $("setup-error").hidden = !error;
-  $("cd-stored").hidden = !stored;
-  if (stored) $("cd-name").textContent = `${stored.name} (${size(stored.size)})`;
-  const cd = $("cd-file");
+  const setup = need("setup", HTMLElement);
+  const enhancedBox = need("enhanced", HTMLInputElement);
+  const setupError = need("setup-error", HTMLElement);
+  const start = need("start", HTMLButtonElement);
+  setup.hidden = false;
+  enhancedBox.checked = enhanced;
+  enhancedBox.onchange = () => onEnhanced(enhancedBox.checked);
+  setupError.textContent = error || "";
+  setupError.hidden = !error;
+  need("cd-stored", HTMLElement).hidden = !stored;
+  if (stored) need("cd-name", HTMLElement).textContent = `${stored.name} (${size(stored.size)})`;
+  const cd = need("cd-file", HTMLInputElement);
   cd.value = "";
-  const update = () => ($("start").disabled = !(stored || cd.files.length));
+  const update = () => (start.disabled = !(stored || cd.files?.length));
   cd.onchange = update;
   update();
-  $("start").focus();
-  return new Promise((resolve) => {
-    $("start").onclick = async () => {
-      $("start").disabled = true;
+  start.focus();
+  return new Promise<Blob>((resolve) => {
+    start.onclick = async () => {
+      const file = cd.files?.[0];
+      const blob = file ?? stored?.blob;
+      // (Start is disabled without one)
+      if (!blob) return;
+      start.disabled = true;
       storage(() => localStorage.removeItem(NO_CD));
-      let blob = stored && stored.blob;
-      const file = cd.files[0];
-      const note = [];
+      const note: string[] = [];
       if (file) {
-        blob = file;
         try {
           const s = await store("cd", "readwrite");
-          s.put({ blob: file, name: file.name, size: file.size }, "image");
+          const image: StoredCd = { blob: file, name: file.name, size: file.size };
+          s.put(image, "image");
           await done(s.transaction);
         } catch (e) {
           console.error("storage:", e);
@@ -322,7 +365,7 @@ export async function chooseCd(error, enhanced, onEnhanced) {
       // Asks the browser not to clear the storage when space runs low.
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       for (const n of note) console.warn(n);
-      $("setup").hidden = true;
+      setup.hidden = true;
       resolve(blob);
     };
   });

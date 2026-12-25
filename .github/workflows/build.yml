@@ -176,6 +176,19 @@ jobs:
             gadget-generator-windows-x86_64.exe
             gadget-generator-windows-arm64.exe
 
+  # the .exes signed, on the release's tag only; the signed
+  # artifact replaces the unsigned one (needs an approval: the signing
+  # environment's)
+  sign:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    permissions:
+      contents: read
+      id-token: write
+    uses: Doridian/codesigning/.github/workflows/windows.yml@b5c05a2e4f79651b09f2e8f7228bfe3181fe6944
+    with:
+      artifact: gadget-generator-windows
+
   macos:
     # Intel: GitHub's Apple silicon runners are often queued for long (the
     # job may not get one at all); this one builds both halves of the
@@ -387,7 +400,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     # (not the container image's job: a failure pushing it doesn't hold
     # back the packages)
-    needs: [linux, windows, macos, web]
+    needs: [linux, windows, sign, macos, web]
     runs-on: ubuntu-26.04
     permissions:
       contents: write
